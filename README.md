@@ -1,172 +1,140 @@
-# career-scan —— 模块设计与代码说明（开发者文档）
+# career-pack
 
-> 配合 `components/canvas-app/src/scan/` 下的源码阅读。本文解释**为什么这样设计**、
-> **代码怎么组织**、**如何扩展**，以及**对接平台时需要校准的假设**。
->
-> 一句话定位：`career-scan` 是**运行在 Canvas 仪表盘内的纯前端扫描模块**。它通过
-> `NevofluxSDK.callTool(...)` 直接驱动浏览器，**全程不经过 LLM/agent，所以零 token**。
+> An AI-native career copilot pack for the [nevoflux](https://github.com/nevoflux-browser) browser: scan job boards, evaluate roles, fill applications, and submit them — mostly at **zero token cost**, driven from a Canvas dashboard inside your own logged-in browser.
+
+`career-pack` installs a set of skills, seed pages, and a self-contained Canvas dashboard. The dashboard finds matching jobs (from a built-in company directory + LinkedIn), lets you pick the ones you want, fills each application form from your CV and saved answers, and — after you review — submits them for you. It never invents facts, and the final submit is always a deliberate action you trigger.
 
 ---
 
-## 1. 设计动机
+## What it does
 
-### 1.1 为什么放在仪表盘里，而不是做成 agent 技能
+- **Scan (zero token).** Reads ATS boards (Greenhouse / Ashby / Lever) via their public JSON APIs and LinkedIn via your real logged-in session — all through direct browser dispatch, so job data never passes through the LLM.
+- **Pre-flag applications.** Every job is badged before you select it: `one-click` / `easy apply` (fills + submits automatically), `off-site` (redirects out, may need login), or `aggregator` (reposter/staffing account — sorted to the bottom).
+- **Fill (semi-auto).** `career-apply` opens each selected form, fills identity from your CV/profile, drafts open-question answers, uploads your résumé, answers recurring questions from your saved standing answers (work authorization, visa, EEO, consent, start date), and **stops at the submit button** for your review. Anything unknown gets a best-fit default, disclosed under "Assumed — review these".
+- **Submit (one-click, you-triggered).** `career-submit` — the only skill allowed to click a final Submit — submits the forms you reviewed, verifies each submission actually landed, and records `status=applied` in your tracker. A two-click confirm guards the irreversible action.
 
-`callTool` 是 Canvas iframe 到 daemon 的**直接派发**：调用返回 `{success, result, error}`
-给仪表盘的 JS，模型从头到尾看不到数据。只有 `agent.chat()` 才把内容送进 LLM 上下文。
+---
 
-因此扫描这件事——逐家公司抓 JSON / 渲染页面、解析、过滤、去重——如果交给 agent 逐步做，
-每家公司的原始数据都会流经 LLM，token 昂贵且慢。把它放在仪表盘 JS 里用 `callTool`，
-就得到了"确定性运行时 + 直接浏览器访问 + 零 token"，无需任何额外脚本或 canvas-tool。
+## Install
 
-### 1.2 两条抓取路径，一个统一接口
+Requires the nevoflux browser and its `nevoflux-agent` CLI.
 
-| 路径 | 用途 | 代价 | 代表 provider |
+```bash
+nevoflux-agent pack install /path/to/career-pack/pack.toml --force
+```
+
+This registers the skills, seeds your GBrain pages (`career/cv`, `career/profile`, `career/applications`, `career/directory`), and installs the Canvas dashboard. Open it from the browser at the pack's dashboard canvas (the **Career Scan** artifact).
+
+---
+
+## Usage guide
+
+The end-to-end flow is: **Setup → App answers → Scan → select → Fill → review → Submit.**
+
+### 1. Setup (once)
+Open the dashboard → **Setup**. Upload your résumé (PDF) and describe what you want: north-star, target roles, remote/location, must-have and exclude keywords, salary target. Save. This writes `career/cv` + `career/profile` and remembers your résumé for uploads. Your entries persist and reload — you only redo it to change something.
+
+### 2. App answers (once)
+Open **App answers** and fill the recurring questions every form asks: phone (and whether to share it), work authorization, visa sponsorship, relocation, work mode, earliest start, salary expectation, EEO self-ID (optional — leave blank to decline), and whether to auto-check standard legal acknowledgements. Save. `career-apply` reads these to auto-fill applications, so you're **never asked the same question mid-application again**.
+
+### 3. Scan
+Click **Scan** to sweep the company directory + your saved LinkedIn boolean search. Or open a job page yourself (Indeed, a specific board, LinkedIn) and click **Scan this page** — on LinkedIn it runs your boolean search with scroll + pagination. Results land in the inbox, clustered by company. Read the badges:
+
+| Badge | Meaning |
+|---|---|
+| 🟢 `one-click` | Native ATS — the listing is the form; fills + submits end-to-end. |
+| 🟢 `easy apply` | LinkedIn Easy Apply — stays on LinkedIn; one-click works. |
+| 🟡 `off-site` | Redirects to an employer/funnel site — may need login or manual steps. |
+| ⚪ `aggregator` | Reposter/staffing account — deprioritized to the bottom (not hidden). |
+
+### 4. Select + Fill
+Check the jobs you want (prefer the 🟢 ones for a clean one-click run) and click **Fill selected**. `career-apply` opens and fills each form, leaves the tabs open, and reports what it filled — with an **"Assumed — review these"** section listing any best-fit defaults (e.g. a below-floor rate it accepted to keep the form submittable).
+
+### 5. Review + Submit
+Switch to the filled tabs and check the values — especially the "Assumed" ones. When you're happy, click **Submit selected** (yellow — it's the irreversible action). Click once to arm (it warns), again within 5s to send. `career-submit` finds each filled form at its real URL, submits it, **verifies the confirmation**, and marks the tracker `applied`. Off-site/interview-funnel forms that can't be one-click submitted are reported back for you to finish manually — never silently skipped.
+
+---
+
+## How scanning works
+
+The scan module lives entirely in the Canvas dashboard's JavaScript (`components/canvas-app/src/scan/`). It talks to the browser through `NevofluxSDK.callTool(...)`, a direct iframe→daemon dispatch: the call returns `{success, result, error}` to the dashboard's JS and the model never sees the data. Only `agent.chat()` puts content into the LLM context. So scanning — fetching JSON per company, rendering pages, parsing, filtering, deduping — runs as a **deterministic, zero-token runtime** rather than an agent loop.
+
+### Two fetch paths, one interface
+
+| Path | Use | Cost | Providers |
 |---|---|---|---|
-| **API**（`kind:'api'`） | ATS 厂商的公开免鉴权 JSON 接口 | 零 token、无渲染、最快最稳 | greenhouse / ashby / lever |
-| **会话**（`kind:'session'`） | 无公开 API 的站点，用**用户真实登录会话**打开页面再抽取 | 零 token（callTool），但要渲染、有选择器腐烂风险 | linkedin / genericSession |
+| **API** (`kind:'api'`) | Public, auth-free ATS JSON endpoints | Zero token, no rendering, fastest & most stable | greenhouse / ashby / lever |
+| **Session** (`kind:'session'`) | Sites without a public API — open the page in the user's **real logged-in session** and extract | Zero token (callTool), but renders and risks selector rot | linkedin / genericSession |
 
-真实会话正是 nevoflux 相对 headless 抓取器（如 career-ops 的标准 Playwright，会被识别）
-的核心优势：用的是用户自己已登录的浏览器，能读登录/区域门控的岗位，且不是"伪装机器人"。
+The real-session model is nevoflux's edge over headless scrapers: it's the user's own logged-in browser (able to read login/region-gated jobs), not a masked bot.
 
----
-
-## 2. 架构总览
+### Architecture
 
 ```
               ┌─────────────────────────────────────────────┐
- dashboard ──▶│  scanAll(config, ctx)        scan.ts         │  编排：串行+节流跑各 provider，
-              │     │                                         │  过滤→去重→回短名单
+ dashboard ──▶│  scanAll(config, ctx)        scan.ts         │  Orchestrates: serial + throttled
+              │     │                                         │  per provider → filter → dedup
               │     ├─ resolveProvider(entry)  providers/index.ts
-              │     │      ├─ greenhouse/ashby/lever  providers/ats.ts      （API）
-              │     │      ├─ linkedin               providers/linkedin.ts （会话，真实登录）
-              │     │      └─ genericSession         providers/genericSession.ts（会话，配置驱动）
+              │     │      ├─ greenhouse/ashby/lever  providers/ats.ts       (API)
+              │     │      ├─ linkedin               providers/linkedin.ts  (session, real login)
+              │     │      └─ genericSession         providers/genericSession.ts (session, config-driven)
               │     │            │
               │     │            ▼  provider.fetch(entry, ctx)
-              │     ├─ ScanContext              context.ts   │  唯一接触 callTool 的地方
+              │     ├─ ScanContext              context.ts   │  The ONLY place that touches callTool
               │     │      fetchJson/navigate/evalJs/getMarkdown/listTabs…
-              │     └─ passesTitle/passesLocation/dedup  filters.ts（纯函数）
+              │     └─ passesTitle/passesLocation/dedup  filters.ts (pure functions)
               └─────────────────────────────────────────────┘
-                         │ callTool（零 token）        │ storage（scan-history）
+                         │ callTool (zero token)       │ storage (scan-history)
                          ▼                              ▼
-                  浏览器 / 公共 API                NevofluxSDK.storage
+                  browser / public API           NevofluxSDK.storage
 ```
 
-**分层职责**
-- `scan.ts`：唯一入口 `scanAll`。负责遍历配置、串行调度（浏览器是串行资源，绝不并发）、
-  节流、应用过滤与去重、维护 scan-history、返回 `ScanResult`。
-- `providers/*`：每个站点/ATS 一个 `Provider`，只管"从一个 entry 产出归一化 `Job[]`"。
-- `context.ts`：`ScanContext` 把 `callTool` 封成有类型的 helper，**provider 不直接碰 SDK**——
-  便于测试，也把"callTool 返回形状"的假设收敛到一处。
-- `filters.ts`：标题/地点过滤、去重/重发检测，全是纯函数，易测。
-- `types.ts`：所有契约 + `window.NevofluxSDK` 的 ambient 声明。
+**Layer responsibilities**
+- `scan.ts` — the single entry point `scanAll`. Iterates the config, schedules serially (the browser is a serial resource — never fan out `callTool` browser actions), throttles, applies filtering + dedup, maintains scan-history, returns a `ScanResult`.
+- `providers/*` — one `Provider` per site/ATS, each responsible only for turning one entry into normalized `Job[]`.
+- `context.ts` — `ScanContext` wraps `callTool` into typed helpers so providers never touch the SDK directly (keeps them testable and confines the "callTool result shape" assumptions to one place).
+- `filters.ts` — title/location filters and dedup/repost detection, as pure functions.
 
----
-
-## 3. 核心契约
-
-### 3.1 `Job`（归一化货币）
-
-每个 provider 都把各自源的字段映射成统一的 `Job`：
+### Core types
 
 ```ts
 interface Job {
-  id: string;        // 去重键：源内 id 优先（如 "gh:123"），否则用 URL
+  id: string;        // dedup key — provider-specific id ("gh:123") if available, else URL
   title: string; url: string; company: string; location: string;
-  postedAt?: string; // ISO 或 "x days ago" 原文（源提供时）
-  source: string;    // 产出它的 provider id
-  repost?: boolean;  // 去重时发现同公司+同标题在新 URL 复现时置位
+  postedAt?: string; // ISO or raw "x days ago" when the source exposes it
+  source: string;    // provider id that produced this row
+  repost?: boolean;  // set by dedup when the same company+title reappears at a new URL
+  applyKind?: "ats" | "easy-apply" | "offsite" | "unknown"; // inferred at scan time for pre-flagging
 }
-```
 
-### 3.2 `Provider`（扩展点）
-
-```ts
 interface Provider {
   id: string;
   kind: "api" | "session";
-  detect(entry: PortalEntry): boolean;            // 自动路由：能否处理该 entry
-  fetch(entry: PortalEntry, ctx: ScanContext): Promise<Job[]>;  // 抛错=该 entry 失败，扫描继续
+  detect(entry: PortalEntry): boolean;            // auto-route: can this provider handle the entry?
+  fetch(entry: PortalEntry, ctx: ScanContext): Promise<Job[]>;  // throw = this entry failed; scan continues
 }
 ```
 
-约束：`detect` 不得抛致命错误（registry 会 try/catch 跳过）；`fetch` 抛错只让**这一个**
-entry 失败并记进 `stats.failed`，不影响其余。
+`detect` must not throw (the registry try/catches and skips it); a `fetch` throw fails **only that one** entry (recorded in `stats.failed`) and never stops the rest. A board that 404s / returns non-JSON is treated as a dead/moved board and skipped quietly, not counted as a failure.
 
-### 3.3 `ScanContext`（能力面）
+### ScanContext capabilities
 
-provider 只能用 `ctx` 提供的能力，全部最终落到 `callTool`：
+Providers may only use what `ctx` exposes, all of which bottoms out in `callTool`:
 
-| 方法 | 底层 callTool 动作 | 说明 |
+| Method | Underlying callTool | Notes |
 |---|---|---|
-| `fetchJson<T>(url)` / `fetchText(url)` | `web_fetch {url}` | API 路径主力，零 token |
-| `navigate(url, newTab?)` | `navigate {url, new_tab}` | 会话路径开页；返回 `{tabId}` |
-| `evalJs<T>(code)` | `eval_js {code}` | 在页面里跑自包含表达式取数（会话抽取核心） |
-| `getMarkdown()` | `get_markdown` | 备用：整页转 markdown |
-| `listTabs/activateTab/closeTab` | `list_tabs/activateTab/close_tab` | 多 tab 管理 |
-| `wait(ms)` | — | 礼貌等待/渲染等待 |
-| `log(level,msg)` | — | 透传到仪表盘 UI 的日志 |
+| `fetchJson<T>(url)` / `fetchText(url)` | `web_fetch {url}` | API-path workhorse, zero token |
+| `navigate(url, newTab?)` | `navigate {url, new_tab}` | opens pages on the session path; returns `{tabId}` |
+| `evalJs<T>(code)` | `eval_js {code}` | runs a self-contained expression in the page (session-extraction core) |
+| `getMarkdown()` | `get_markdown` | fallback: whole page as markdown |
+| `listTabs/activateTab/closeTab` | `list_tabs/activateTab/close_tab` | multi-tab management |
+| `wait(ms)` / `log(level,msg)` | — | politeness/render waits; log piped to the dashboard UI |
 
-### 3.4 `PortalConfig` / `PortalEntry`（输入）
+Config is built once at scan start: the dashboard runs one `agent.chat` to read `career/profile`'s `## Portals` + `career/directory`'s `## Companies` and parse them into a `PortalConfig` (that single read costs a little token); everything after is zero token.
 
-```ts
-interface PortalConfig {
-  title_filter: { positive: string[]; negative?: string[] };
-  location_filter?: { always_allow?: string[]; allow?: string[]; block?: string[] };
-  tracked_companies: PortalEntry[];
-  throttle_ms?: number;  // 默认 800：每次网络动作/开 tab 之间的礼貌间隔
-  max_jobs?: number;     // 默认 300：单次扫描硬上限，保持轻量
-}
-interface PortalEntry {
-  name: string;
-  careers_url?: string;  // 优先品牌 careers URL；ATS 托管 URL 作 fallback
-  api?: string;          // 显式 API 端点，覆盖 slug 自动推导
-  provider?: string;     // 强制指定 provider，跳过 detect()
-  extract?: SessionExtractConfig;  // genericSession 用：选择器/JSON-LD 配置
-  search?: LinkedInSearch;         // linkedin 用：搜索参数
-  enabled?: boolean;
-}
-```
+## Extending
 
-配置来源：建议存在用户的 GBrain `career/profile` 的 `## Portals` 段；仪表盘启动时用一次
-`agent.chat` 拉取并解析成 `PortalConfig`（这一次读取是少量 token），之后扫描全程零 token。
-
----
-
-## 4. 一次扫描的完整时序
-
-1. `scanAll(config, ctx)` 遍历 `tracked_companies`（跳过 `enabled:false`）。
-2. 对每个 entry：`resolveProvider(entry)` 解析 provider（顺序见 §5.1）。
-3. `provider.fetch(entry, ctx)` 产出 `Job[]`；失败记入 `stats.failed` 并继续。
-4. 每个 entry 之间 `ctx.wait(throttle_ms)`；累计达到 `max_jobs` 提前停止。
-5. 过滤：先 `passesTitle` 再 `passesLocation`。
-6. 去重：`dedup(filtered, seenIds, seenTitles)` → `{fresh, reposts}`；`seen*` 从
-   `NevofluxSDK.storage` 加载（key：`career:scan:seen-ids` / `:seen-titles`）。
-7. 把本次见到的全部并入 history 存回 storage。
-8. 返回 `ScanResult { fresh, reposts, stats }`。仪表盘渲染 `fresh`，按需持久化（§7）。
-
----
-
-## 5. Provider 目录与扩展
-
-### 5.1 解析顺序（首个命中胜）
-
-`resolveProvider`：显式 `entry.provider` → API providers（按 URL `detect`）→ dedicated
-session（linkedin）→ genericSession 兜底。理由：API 最便宜最稳，优先；兜底放最后。
-
-### 5.2 已实现的 provider
-
-| id | kind | 端点 / 方式 |
-|---|---|---|
-| greenhouse | api | 从 `job-boards(.eu)?.greenhouse.io/<slug>` 或 `api:` 推出 `boards-api.greenhouse.io/v1/boards/<slug>/jobs` |
-| ashby | api | 从 `jobs.ashbyhq.com/<slug>` 推出 `api.ashbyhq.com/posting-api/job-board/<slug>?includeCompensation=true`（注意其 ~10s+ 服务端延迟） |
-| lever | api | 从 `jobs.lever.co/<slug>` 推出 `api.lever.co/v0/postings/<slug>` |
-| linkedin | session | 真实登录会话打开 jobs 搜索页，`eval_js` 抽取（详见 §8 合规） |
-| session | session | 通用兜底：JSON-LD 优先，选择器其次，配置驱动 |
-
-### 5.3 如何加一个新站点
-
-**A. 有公开 API 的 ATS（如 Workday、SmartRecruiters）—— 写个 api provider**
+### Add an ATS with a public API — write an API provider
 
 ```ts
 // providers/smartrecruiters.ts
@@ -186,16 +154,17 @@ export const smartrecruiters: Provider = {
   },
 };
 ```
-然后在 `providers/index.ts` 的 `API_PROVIDERS` 数组里加上它。
 
-**B. 普通 SSR/SPA 招聘页 —— 零代码**，加一条配置即可：
+Then add it to the `API_PROVIDERS` array in `providers/index.ts`.
+
+### A plain SSR/SPA careers page — no code, just config
 
 ```yaml
 - name: Acme
   careers_url: https://acme.com/careers
   extract:
-    prefer_json_ld: true            # 多数现代招聘页内嵌 schema.org JobPosting
-    # 没有 JSON-LD 时再回退选择器：
+    prefer_json_ld: true            # most modern careers pages embed schema.org JobPosting
+    # fallback selectors when there's no JSON-LD:
     card_selector: ".job-list .job"
     title_selector: ".job-title"
     link_selector: "a"
@@ -203,107 +172,39 @@ export const smartrecruiters: Provider = {
     pagination: { kind: "param", param: "page", pages: 3 }
 ```
 
-**C. 需登录/复杂的站点（如 Indeed）—— 写个 dedicated session provider**，仿 `linkedin.ts`：
-用 `ctx.navigate(url, true)` 在真实会话开页、`ctx.evalJs` 抽取、限页限速、`finally` 关 tab，
-并加上合规说明（见 §8）。加入 `SESSION_PROVIDERS`。
+### A login-gated / complex site (e.g. Indeed) — write a dedicated session provider
 
----
+Model it on `linkedin.ts`: open the page in the real session with `ctx.navigate(url, true)`, extract with `ctx.evalJs`, cap pages and throttle, close the tab in `finally`, and add a compliance note (below). Register it in `SESSION_PROVIDERS`.
 
-## 6. 选择器腐烂与维护策略
+### Selector rot
 
-会话路径的最大维护负担是 DOM 改版。代码里已做三件事降低频率：
+The session path's main maintenance burden is DOM redesigns. Three practices reduce the churn: (1) prefer structured data — `genericSession` defaults to `prefer_json_ld`, reading `<script type="application/ld+json">` `JobPosting` blocks, far more stable than CSS classes; (2) anchor on stable signals — `linkedin` extraction anchors on `/jobs/view/<id>` links (that URL shape rarely changes) and reads siblings with multiple fallbacks; (3) keep selectors centralized and visible at the top of each file (`SELECTORS` / `extract` config) so a redesign is a one-line hot-fix.
 
-1. **优先结构化数据**：`genericSession` 默认 `prefer_json_ld`，读 `<script type="application/ld+json">`
-   里的 `JobPosting`——这是 schema.org 标准，比 CSS 类名稳得多。
-2. **锚定稳定信号**：`linkedin` 抽取以 `/jobs/view/<id>` 链接为锚（这个 URL 形状极少变），
-   再向上找容器、用多重 fallback 读公司/地点，而不是死磕某个 class。
-3. **选择器集中、显眼**：所有选择器放在文件顶部的 `SELECTORS` / `extract` 配置里，
-   改版时一行热修，无需动逻辑。
+## Compliance (read before enabling LinkedIn)
 
----
+`providers/linkedin.ts` carries a `COMPLIANCE_NOTICE` and detailed notes. In short: LinkedIn's Terms of Service restrict automated data collection, so this provider is **disabled by default** (the user must add a `linkedin` entry), **read-only**, **human-initiated** (runs only when the user clicks scan), **rate-limited and page-capped** (hard cap, per-page throttle), and **credential-free** (it reuses the already-logged-in session — it never logs in or handles passwords). The real-session model is materially different from headless scraping, but that does not make scraping ToS-clean — show `COMPLIANCE_NOTICE` before enabling and leave the responsibility with the user.
 
-## 7. 数据与持久化
+## Development
 
-- **scan-history** 存 `NevofluxSDK.storage`（仪表盘本地、零 token），用于去重与重发检测。
-- **写进 GBrain tracker（`career/applications`）需要 agent**——`brain_*` 是 agent 工具，
-  不在 `callTool` 的浏览器动作面里。两种干净落法（见 `scan.ts` 头部注释）：
-  1. 扫描结果先留在仪表盘/storage，**用户点"评估"时**由那条 agent 链顺带把该行写进 tracker；
-  2. 扫完一次 `agent.chat("把这些 inbox 行 append 到 career/applications：<json>")`，
-     只把**已筛好的紧凑短名单**交给 LLM，单次便宜调用。
-- 绝不在 Canvas 里另存一份业务数据副本（避免双源）。
-
----
-
-## 8. 合规（LinkedIn 必读）
-
-`providers/linkedin.ts` 顶部有 `COMPLIANCE_NOTICE` 与详细说明。要点：
-
-- LinkedIn ToS 限制自动化数据采集。本 provider 因此：**默认不启用**（用户需显式加 linkedin
-  条目）、**只读**、**人工触发**（用户点扫描才跑）、**限速限页**（硬上限 5 页、逐页节流）、
-  **零凭据**（复用已登录会话，绝不登录、不碰密码）。
-- nevoflux 的真实会话模型与 headless 抓取本质不同（是用户自己的浏览器，不是伪装 bot），
-  但**这不等于 ToS 干净**——启用前应向用户弹 `COMPLIANCE_NOTICE`，由用户自负其责。
-- career-ops 明确没做 LinkedIn（issue #238 未落地）。我们做了，但把警告写得诚实。
-- 商标/版权：方法学与 ATS 端点是公开事实，可用；但不要以 "career-ops" 名义发布、不要照搬其文案。
-
----
-
-## 9. 错误处理与韧性
-
-- **单 entry 失败不中断**：`fetch` 抛错只记 `stats.failed`，其余继续。
-- **串行 + 节流**：浏览器是串行资源，绝不并发 `callTool` 浏览器动作；`throttle_ms` 控间隔。
-- **上限保护**：`max_jobs` 防止一次扫太多；会话 provider 翻页有硬上限。
-- **空结果即停**：会话抽取拿到 0 条会 `log('warn')` 并停翻页（多半是选择器变了或未登录）。
-- **callTool 返回形状假设**：集中在 `context.ts`（`asText` + 解析逻辑）。动作名/参数已核对
-  `app/SKILL.md`，但 `result` 的具体结构是假设；与真实不符时**只改 `context.ts` 一处**。
-
----
-
-## 10. 测试策略
-
-- **纯函数直接测**：`passesTitle` / `passesLocation` / `dedup` 无副作用，给输入断言输出即可。
-- **provider 用 mock ScanContext 测**：注入假的 `fetchJson` / `evalJs` 返回固定数据，断言归一化结果。
-
-```ts
-import { greenhouse } from "./providers/ats.js";
-const fakeCtx = {
-  fetchJson: async () => ({ jobs: [{ id: 1, title: "AI Eng", absolute_url: "https://x/y", location: { name: "Remote" } }] }),
-  // 其余方法测 greenhouse 用不到，按需补 stub
-} as any;
-const jobs = await greenhouse.fetch({ name: "Acme", api: "https://boards-api.greenhouse.io/v1/boards/acme/jobs" }, fakeCtx);
-// expect jobs[0].title === "AI Eng" && jobs[0].source === "greenhouse"
+```bash
+cd components/canvas-app
+bun install
+bun run typecheck   # tsc --noEmit
+bun test            # pure-function + provider unit tests
+bun run build       # bundles the self-contained dashboard into dist/
 ```
 
-- **类型即测试**：`tsc --noEmit` 已纳入；`allowed_tools` 等与平台的契合靠 lint（包级）。
+The dashboard is vanilla TypeScript (no framework), built into a single self-contained bundle. Note: because browsers cache Canvas artifacts by URL, each dashboard change ships under a new `artifact_id` in `pack.toml`.
 
----
+## File index
 
-## 11. 与仪表盘的对接
-
-```ts
-import { scanAll, makeScanContext, type PortalConfig } from "./scan/scan.js";
-
-async function runScan(config: PortalConfig, onLog: (l: string, m: string) => void) {
-  const ctx = makeScanContext(onLog);
-  const res = await scanAll(config, ctx);
-  // res.fresh -> 渲染到 pipeline 表格的 inbox；res.stats -> 顶部摘要；res.stats.failed -> 提示
-  return res;
-}
-```
-
-启用 LinkedIn 前，先 `confirm(COMPLIANCE_NOTICE)`（从 `providers/linkedin.ts` 导出）。
-
----
-
-## 12. 文件索引
-
-| 文件 | 职责 |
+| File | Responsibility |
 |---|---|
-| `scan.ts` | 编排入口 `scanAll` + history 持久化 + 再导出 |
-| `types.ts` | 全部契约 + `NevofluxSDK` ambient |
-| `context.ts` | `ScanContext`：callTool 封装 + 返回形状假设（**对接时改这里**） |
-| `filters.ts` | 标题/地点过滤、去重/重发（纯函数） |
-| `providers/ats.ts` | greenhouse / ashby / lever（API，零 token） |
-| `providers/linkedin.ts` | LinkedIn（真实会话 + 合规护栏） |
-| `providers/genericSession.ts` | 通用会话兜底（JSON-LD/选择器，配置驱动） |
-| `providers/index.ts` | 注册表 + `resolveProvider`（**加新站点改这里**） |
+| `scan.ts` | orchestration entry `scanAll` + history persistence + re-exports |
+| `types.ts` | all contracts + the `NevofluxSDK` ambient declaration |
+| `context.ts` | `ScanContext`: the callTool wrapper + result-shape assumptions (**adjust here when integrating**) |
+| `filters.ts` | title/location filtering, dedup/repost detection (pure functions) |
+| `providers/ats.ts` | greenhouse / ashby / lever (API, zero token) |
+| `providers/linkedin.ts` | LinkedIn (real session + compliance guardrails) |
+| `providers/genericSession.ts` | generic session fallback (JSON-LD/selectors, config-driven) |
+| `providers/index.ts` | registry + `resolveProvider` (**add new sites here**) |
