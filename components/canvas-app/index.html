@@ -41,6 +41,7 @@
         padding: 9px 18px; font-size: 14px; font-weight: 600; cursor: pointer;
       }
       .scan-btn:disabled { opacity: .5; cursor: default; }
+      .submit-btn { background: var(--warn); color: #1a1d23; }
       .actions { display: flex; gap: 8px; }
       .reset-btn {
         background: transparent; color: var(--muted); border: 1px solid var(--border);
@@ -57,6 +58,7 @@
       }
       .onb-actions { margin: 16px 0 8px; }
       .onb-status { color: var(--muted); font-size: 13px; min-height: 18px; }
+      .onb-hint { color: var(--muted); font-size: 12px; margin: -6px 0 12px; }
       .stats { display: flex; flex-wrap: wrap; gap: 10px; margin: 16px 0; }
       .stat { flex: 1 1 90px; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
       .stat-value { font-size: 22px; font-weight: 700; }
@@ -67,13 +69,22 @@
       .cluster-header { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border); }
       .cluster-name { font-weight: 600; }
       .cluster-count { color: var(--muted); font-size: 12px; }
-      .job { padding: 8px 12px; border-top: 1px solid var(--border); }
+      .job { padding: 8px 12px; border-top: 1px solid var(--border); display: flex; gap: 9px; align-items: flex-start; }
       .job:first-of-type { border-top: 0; }
+      .job-cb { margin-top: 3px; flex: 0 0 auto; }
+      .job-body { flex: 1 1 auto; min-width: 0; }
       .job-title a { color: var(--accent); text-decoration: none; }
       .job-title a:hover { text-decoration: underline; }
       .job-meta { color: var(--muted); font-size: 12px; }
       .badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; font-weight: 600; }
       .badge-repost { background: rgba(224, 165, 0, .18); color: var(--warn); }
+      .badge-aggregator { background: rgba(154, 164, 178, .18); color: var(--muted); }
+      .badge-apply-good { background: rgba(63, 185, 80, .18); color: #3fb950; }
+      .badge-apply-warn { background: rgba(224, 165, 0, .16); color: var(--warn); }
+      .legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 0 0 12px; font-size: 11px; color: var(--muted); }
+      .cluster-agg { opacity: .62; }
+      .cluster-agg:hover { opacity: 1; }
+      .agg-divider { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; margin: 18px 0 8px; padding-top: 12px; border-top: 1px dashed var(--border); }
       .empty { color: var(--muted); }
       .failed { margin-top: 12px; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
       .failed-title { color: var(--error); font-weight: 600; margin-bottom: 4px; }
