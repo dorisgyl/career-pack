@@ -28,6 +28,7 @@ export interface ScanResult {
   stats: {
     portals: number;
     failed: { name: string; error: string }[];
+    skipped: number;
     rawJobs: number;
     afterFilter: number;
     fresh: number;
@@ -54,6 +55,7 @@ export async function scanAll(config: PortalConfig, ctx?: ScanContext): Promise<
 
   const failed: { name: string; error: string }[] = [];
   let rawJobs = 0;
+  let skipped = 0; // dead/moved boards — skipped quietly, not real failures
   const filtered: Job[] = [];
 
   for (const entry of config.tracked_companies) {
@@ -67,6 +69,12 @@ export async function scanAll(config: PortalConfig, ctx?: ScanContext): Promise<
       c.log("info", `scanning ${entry.name} via ${provider.id} (${provider.kind})`);
       const jobs = await provider.fetch(entry, c);
       rawJobs += jobs.length;
+      // Tag apply-kind for jobs the provider didn't set: API/ATS boards (greenhouse/
+      // ashby/lever) submit in-place → "ats" one-click; anything else is unknown.
+      for (const j of jobs) {
+        if (!j.applyKind) j.applyKind = provider.kind === "api" ? "ats" : "unknown";
+      }
+      const keptBefore = filtered.length;
       // Filter each company's jobs as they arrive: the cap counts RELEVANT jobs,
       // so one big board's many off-target postings don't stop the scan before
       // the other companies are ever reached.
@@ -80,9 +88,22 @@ export async function scanAll(config: PortalConfig, ctx?: ScanContext): Promise<
           filtered.push(j);
         }
       }
+      // Boundary instrumentation: fetched vs kept, so an all-LinkedIn inbox is
+      // diagnosable (0 fetched = empty board; N fetched → 0 kept = filter too strict).
+      c.log("info", `  ${entry.name}: ${jobs.length} fetched → ${filtered.length - keptBefore} kept`);
     } catch (e) {
-      failed.push({ name: entry.name, error: (e as Error).message });
-      c.log("error", `${entry.name}: ${(e as Error).message}`);
+      const msg = (e as Error).message;
+      // A board that 404s / returns non-JSON is a DEAD or moved board (stale slug,
+      // company switched ATS, board taken down) — not a real failure. Skip it quietly
+      // instead of spamming red errors on every scan; the scan is resilient to the
+      // directory drifting out of date. Only genuine errors go to "Failed portals".
+      if (/not found|was not json|404|could not load/i.test(msg)) {
+        skipped++;
+        c.log("info", `  ${entry.name}: skipped (board unreachable — moved or taken down)`);
+      } else {
+        failed.push({ name: entry.name, error: msg });
+        c.log("error", `${entry.name}: ${msg}`);
+      }
     }
     await c.wait(throttle); // serial + polite; never fan out browser actions
     if (filtered.length >= cap) {
@@ -103,12 +124,15 @@ export async function scanAll(config: PortalConfig, ctx?: ScanContext): Promise<
   }
   await saveHistory(ids, titles);
 
+  if (skipped > 0) c.log("info", `${skipped} board(s) skipped (moved/taken down) — not counted as failures.`);
+
   return {
     fresh,
     reposts,
     stats: {
       portals: config.tracked_companies.filter((e) => e.enabled !== false).length,
       failed,
+      skipped,
       rawJobs,
       afterFilter: filtered.length,
       fresh: fresh.length,

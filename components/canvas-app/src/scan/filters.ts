@@ -28,26 +28,36 @@ export function passesLocation(location: string, f?: LocationFilter): boolean {
 }
 
 export interface DedupResult {
-  fresh: Job[]; // genuinely new
-  reposts: Job[]; // same company+title, new URL, within window
+  fresh: Job[]; // genuinely new since last scan
+  reposts: Job[]; // previously encountered — STILL SHOWN (a re-posting carries repost:true)
 }
 
 /**
- * Dedup against history (set of seen ids) and flag reposts. `historyTitles`
- * maps `${company}|${title}` → true for company+title seen before.
+ * Split jobs into fresh vs previously-seen. IMPORTANT: previously-seen jobs are
+ * NOT dropped — they are returned in `reposts` so the inbox always shows the full
+ * current relevant set (the select-and-fill workflow needs to see every matching
+ * job, not only ones that appeared since the last scan). History is only used to
+ * BADGE what is new, never to hide. Within a single scan we still de-duplicate by
+ * id. `historyTitles` maps `${company}|${title}` → seen-before, so a role
+ * re-posted under a fresh id is flagged repost:true; a job whose exact id was seen
+ * before is shown plainly.
  */
 export function dedup(jobs: Job[], seenIds: Set<string>, historyTitles: Set<string>): DedupResult {
   const fresh: Job[] = [];
   const reposts: Job[] = [];
   const localSeen = new Set<string>();
   for (const j of jobs) {
-    if (seenIds.has(j.id) || localSeen.has(j.id)) continue;
+    if (localSeen.has(j.id)) continue; // within-scan de-dup only
     localSeen.add(j.id);
     const key = `${lc(j.company)}|${lc(j.title)}`;
-    if (historyTitles.has(key)) {
-      reposts.push({ ...j, repost: true });
+    const idSeen = seenIds.has(j.id);
+    const titleSeen = historyTitles.has(key);
+    if (!idSeen && !titleSeen) {
+      fresh.push(j); // brand new
+    } else if (!idSeen && titleSeen) {
+      reposts.push({ ...j, repost: true }); // same role re-posted under a new id → badge
     } else {
-      fresh.push(j);
+      reposts.push(j); // this exact posting was seen before → show plainly, no badge
     }
   }
   return { fresh, reposts };

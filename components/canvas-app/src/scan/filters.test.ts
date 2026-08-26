@@ -50,9 +50,12 @@ describe("dedup", () => {
     source: "test",
   });
 
-  test("skips ids already in history", () => {
-    const { fresh } = dedup([job("a", "Acme", "Eng")], new Set(["a"]), new Set());
+  test("a seen id is not fresh, but is still SHOWN (in reposts, no badge)", () => {
+    const { fresh, reposts } = dedup([job("a", "Acme", "Eng")], new Set(["a"]), new Set());
     expect(fresh).toHaveLength(0);
+    // Previously-seen jobs must not vanish — the inbox shows the full current set.
+    expect(reposts).toHaveLength(1);
+    expect(reposts[0].repost).toBeUndefined();
   });
 
   test("skips in-batch duplicate ids", () => {

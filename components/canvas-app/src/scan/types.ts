@@ -20,6 +20,15 @@ export interface Job {
   source: string;
   /** Set by dedup against scan-history when the same company+title reappears at a new URL. */
   repost?: boolean;
+  /**
+   * How applying will go, inferred at scan time so the user can tell one-click jobs
+   * from ones that need manual finishing BEFORE selecting:
+   *  - "ats"        native ATS (greenhouse/ashby/lever) — the listing IS the form; one-click submit works.
+   *  - "easy-apply" LinkedIn Easy Apply — fills + submits on LinkedIn; one-click works.
+   *  - "offsite"    LinkedIn/aggregator that redirects to an employer/funnel site — often needs login or manual steps.
+   *  - "unknown"    read from an arbitrary page; can't tell.
+   */
+  applyKind?: "ats" | "easy-apply" | "offsite" | "unknown";
 }
 
 /** One configured portal/company from the user's `## Portals` list. */

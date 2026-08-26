@@ -56,12 +56,16 @@ function extractorSource(sel: typeof SELECTORS): string {
       seen.add(m[1]);
       const card = a.closest('li') || a.closest('[data-job-id]') || a.parentElement;
       const text = (s) => { const el = card && card.querySelector(s); return el ? el.textContent.trim() : ''; };
+      // Easy Apply shows an "Easy Apply" footer label on the card; if present the
+      // whole flow stays on LinkedIn (one-click). Otherwise "Apply" redirects off-site.
+      var easyApply = !!(card && /easy apply/i.test(card.textContent || ''));
       out.push({
         id: m[1],
         title: (a.getAttribute('aria-label') || a.textContent || '').trim(),
         url: 'https://www.linkedin.com/jobs/view/' + m[1] + '/',
         company: text(${JSON.stringify(sel.cardCompany)}),
         location: text(${JSON.stringify(sel.cardLocation)}),
+        easyApply: easyApply,
       });
     });
     return out;
@@ -76,40 +80,58 @@ export const linkedin: Provider = {
     const search = entry.search;
     if (!search) throw new Error(`linkedin: entry "${entry.name}" needs a search:{keywords,...} block`);
 
-    const pages = Math.max(1, Math.min(search.pages ?? 1, 5)); // hard cap: be polite
+    const pages = Math.max(1, Math.min(search.pages ?? 1, 8)); // hard cap: be polite
     const jobs: Job[] = [];
     let tabId: string | undefined;
 
+    const seenIds = new Set<string>();
     try {
       for (let page = 0; page < pages; page++) {
         const url = buildSearchUrl(search, page * PAGE_SIZE);
         const nav = await ctx.navigate(url, page === 0); // reuse the tab after page 1
         tabId = nav.tabId ?? tabId;
-        await ctx.wait(2500); // let results render in the real session
+        await ctx.wait(2800); // let results render in the real session
 
-        // Nudge lazy-loading with several scrolls so more cards render.
-        for (let s = 0; s < 4; s++) {
-          await ctx.evalJs<void>(`window.scrollTo(0, document.body.scrollHeight)`);
-          await ctx.wait(700);
+        // LinkedIn's results list is VIRTUALIZED: cards scrolled out of view get
+        // recycled/unmounted, so a single scroll-to-bottom-then-extract misses most of
+        // them. Instead extract incrementally after each small scroll step and
+        // accumulate unique ids, capturing cards while they're still mounted.
+        let pageAdded = 0;
+        for (let s = 0; s < 10; s++) {
+          const rows = await ctx.evalJs<Array<Omit<Job, "company" | "source"> & { company: string; easyApply?: boolean }>>(
+            extractorSource(SELECTORS),
+          );
+          for (const r of rows ?? []) {
+            if (seenIds.has(r.id)) continue;
+            seenIds.add(r.id);
+            pageAdded++;
+            jobs.push({
+              id: `li:${r.id}`,
+              title: r.title,
+              url: r.url,
+              company: r.company || entry.name,
+              location: r.location,
+              source: "linkedin",
+              applyKind: r.easyApply ? "easy-apply" : "offsite",
+            });
+          }
+          // LinkedIn's results are an INNER scroll container, so window.scrollBy does
+          // nothing — only ~7 cards ever render. Instead scroll the LAST loaded job
+          // card into view: that drives whichever element actually scrolls (the inner
+          // list) and forces the virtual list to mount the next batch. Fall back to a
+          // window scroll if no cards are present yet.
+          await ctx.evalJs<void>(
+            `(function(){var e=document.querySelectorAll('a[href*="/jobs/view/"]');` +
+              `if(e.length){e[e.length-1].scrollIntoView({block:'end'});}else{window.scrollBy(0,700);}})()`,
+          );
+          await ctx.wait(750);
         }
-        const rows = await ctx.evalJs<Array<Omit<Job, "company" | "source"> & { company: string }>>(
-          extractorSource(SELECTORS),
-        );
 
-        if (!rows?.length) {
-          ctx.log("warn", `linkedin: no cards on page ${page + 1} — selectors may have changed, or session not logged in`);
-          break;
+        if (pageAdded === 0) {
+          ctx.log("warn", `linkedin: no new cards on page ${page + 1} — end of results, or session not logged in`);
+          break; // no point paging further once a page yields nothing new
         }
-        for (const r of rows) {
-          jobs.push({
-            id: `li:${r.id}`,
-            title: r.title,
-            url: r.url,
-            company: r.company || entry.name,
-            location: r.location,
-            source: "linkedin",
-          });
-        }
+        ctx.log("info", `linkedin: page ${page + 1} added ${pageAdded} (running total ${jobs.length})`);
         await ctx.wait(1200); // inter-page politeness
       }
     } finally {
